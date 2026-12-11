@@ -34,17 +34,32 @@ scoring possible.
   **88% of file-touching events hit a named file** (≈100% of reads, opens and executes).
   The unnamed rest are mostly `CREATE_OBJECT` (pipes and sockets) and some `CLOSE`/`WRITE`.
 
+### Full CADETS graph and ground truth
+
+- All 10 log files (~40 GB, 2–13 Apr 2018) → **2.86M nodes, 39.0M edges** in ~10 minutes,
+  stored in 89 MB.
+- Attack labels come from DARPA's ground-truth report, transcribed as attacker IPs and
+  dropped files per attack ([labels/cadets_e3.toml](labels/cadets_e3.toml)). They mark
+  **56 malicious nodes (0.002%)** across 4 attacks. The attacker IPs appear only inside
+  the report's attack windows, which confirms the UTC conversion.
+- Two labelling pitfalls, found by checking against the data and fixed:
+  1. a benign daily job uses `/usr/home/user/eraseme`, which shares a base name with an
+     attacker file in `/tmp`, so indicators now need full paths and activity inside the
+     attack window;
+  2. FreeBSD keeps a process's UUID across `exec()`, so the implant `XIM` was showing up
+     as `sshd`, so a process is now named after the latest program it ran.
+
 ## Roadmap
 
 | Stage | What | Status |
 |---|---|---|
-| 1 | Stream DARPA CDM logs into a compact provenance graph | ✅ parser + tests |
+| 1 | Stream DARPA CDM logs into a compact provenance graph | ✅ full CADETS graph built |
+| 1b | Ground-truth labels from DARPA's report | ✅ 56 attack nodes, checked against the data |
 | 2 | Simple statistical baseline (the number to beat) | 🔨 rarity scorer + tests, not yet run on real data |
 | 3 | Graph neural network anomaly detector | ⏳ |
 | 4 | Attack-story reconstruction from flagged nodes and edges | ⏳ |
 | 5 | Evaluation vs. baseline and published systems (precision, recall, false alarms) | ⏳ |
 | 6 | API + web dashboard showing the attack graph; Docker; CI | ⏳ |
-| 7 | Record a live attack in a sandbox VM and catch it | ⏳ |
 
 ## Results
 
@@ -76,6 +91,8 @@ src/attacktrail/
   graph.py    compact provenance graph: node table + edge arrays on disk
   explore.py  quick summary of raw logs: record kinds, event types, busiest processes
   baseline.py rarity baseline: flags behaviour a process has rarely or never shown
+  labels.py   marks attack nodes from DARPA's indicators (for scoring only)
+labels/       attacker IPs, files and time windows per attack
   cli.py      `attacktrail` command
 scripts/      data download
 tests/        unit tests with a tiny hand-made attack log

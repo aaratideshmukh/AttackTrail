@@ -123,23 +123,33 @@ def parse_node(kind: str, body: dict) -> Node | None:
     return None
 
 
-def parse_event(body: dict) -> tuple[list[Edge], dict[str, str]]:
+@dataclass(slots=True)
+class ProcessName:
+    """A process's current program name. Unlike object paths, the LATEST one wins:
+    on FreeBSD a process keeps its UUID across exec(), so `sshd` that runs /tmp/XIM
+    becomes XIM, and the attack story should call it that."""
+
+    uuid: str
+    name: str
+
+
+def parse_event(body: dict) -> tuple[list[Edge], dict[str, str], list[ProcessName]]:
     """Turn one Event into flow-directed edges.
 
-    Returns the edges plus any names the event reveals. CADETS (FreeBSD) logs often
-    only name files and processes inside events, not in the object records, so we
-    harvest those as {uuid: label} hints.
+    Returns the edges, object names the event reveals ({uuid: path}; CADETS often only
+    names files inside events, not in the object records), and process names.
     """
     event = body.get("type", "")
     subject = _unwrap(body.get("subject"))
     ts = int(body.get("timestampNanos") or 0)
     uuid = body.get("uuid", "")
     hints: dict[str, str] = {}
+    names: list[ProcessName] = []
 
     if subject:
         exec_name = _props(body).get("exec")
         if exec_name:
-            hints[subject] = exec_name
+            names.append(ProcessName(subject, exec_name))
 
     edges = []
     for obj_key, path_key in (
@@ -152,20 +162,26 @@ def parse_event(body: dict) -> tuple[list[Edge], dict[str, str]]:
         path = _unwrap(body.get(path_key))
         if path and path != "<unknown>":
             hints[obj] = path
+            if event == "EVENT_EXECUTE" and obj_key == "predicateObject":
+                names.append(ProcessName(subject, path.rsplit("/", 1)[-1]))
         if event in INBOUND_EVENTS:
             edges.append(Edge(obj, subject, event, ts, uuid))
         else:
             edges.append(Edge(subject, obj, event, ts, uuid))
-    return edges, hints
+    return edges, hints, names
 
 
-def parse(paths: Iterable[str | Path]) -> Iterator[Node | Edge | tuple[str, str]]:
-    """Single pass over CDM files yielding Nodes, Edges and (uuid, label) name hints."""
+def parse(
+    paths: Iterable[str | Path],
+) -> Iterator[Node | Edge | ProcessName | tuple[str, str]]:
+    """Single pass over CDM files yielding Nodes, Edges, ProcessNames and
+    (uuid, path) object-name hints."""
     for kind, body in iter_records(paths):
         if kind == "Event":
-            edges, hints = parse_event(body)
+            edges, hints, names = parse_event(body)
             yield from edges
             yield from hints.items()
+            yield from names
         else:
             node = parse_node(kind, body)
             if node is not None:

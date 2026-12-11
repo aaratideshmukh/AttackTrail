@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
 
@@ -43,7 +43,7 @@ class LogSummary:
         def when(ns: int | None) -> str:
             if ns is None:
                 return "?"
-            return datetime.fromtimestamp(ns / 1e9, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            return datetime.fromtimestamp(ns / 1e9, tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
 
         lines = [f"{self.records:,} records, {when(self.first_ts)} -> {when(self.last_ts)}", ""]
         lines.append("Record kinds:")

@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from .cdm import NODE_OTHER, Edge, Node, parse
+from .cdm import NODE_OTHER, NODE_PROCESS, Edge, Node, ProcessName, parse
 
 
 class ProvenanceGraph:
@@ -56,6 +56,12 @@ class ProvenanceGraph:
         if not self.labels[idx]:
             self.labels[idx] = label
 
+    def set_process_name(self, name: ProcessName) -> None:
+        idx = self._idx(name.uuid, NODE_PROCESS)
+        self.labels[idx] = name.name  # latest exec wins
+        if self.kinds[idx] == NODE_OTHER:  # first seen as a bare edge endpoint
+            self.kinds[idx] = NODE_PROCESS
+
     def add_edge(self, edge: Edge) -> None:
         self.src.append(self._idx(edge.src))
         self.dst.append(self._idx(edge.dst))
@@ -78,6 +84,8 @@ class ProvenanceGraph:
                 g.add_edge(item)
             elif isinstance(item, Node):
                 g.add_node(item)
+            elif isinstance(item, ProcessName):
+                g.set_process_name(item)
             else:
                 g.add_hint(*item)
         return g

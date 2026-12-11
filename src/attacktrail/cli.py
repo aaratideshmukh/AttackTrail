@@ -16,6 +16,8 @@ def _expand(patterns: list[str]) -> list[Path] | None:
     files = [Path(p) for pattern in patterns for p in sorted(glob.glob(pattern))] or [
         Path(p) for p in patterns
     ]
+    # a pattern like "*.json*" also catches the downloaded .tar.gz archives: skip them
+    files = [f for f in files if not f.name.endswith((".gz", ".tar", ".zip", ".pdf"))]
     missing = [str(f) for f in files if not f.exists()]
     if missing:
         print(f"Not found: {', '.join(missing)}", file=sys.stderr)

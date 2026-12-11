@@ -36,6 +36,35 @@ def test_graph_labels_come_from_records_and_event_hints():
     assert g.num_edges == 4
 
 
+def test_process_takes_name_of_latest_program(tmp_path):
+    # FreeBSD keeps the process UUID across exec(): sshd that runs /tmp/XIM becomes XIM
+    log = tmp_path / "exec.json"
+    ev = (
+        '{"datum":{"com.bbn.tc.schema.avro.cdm18.Event":{"uuid":"%s","type":"%s",'
+        '"subject":{"com.bbn.tc.schema.avro.cdm18.UUID":"P"},'
+        '"predicateObject":{"com.bbn.tc.schema.avro.cdm18.UUID":"%s"},'
+        '"predicateObjectPath":%s,"timestampNanos":%d,"properties":{"map":{"exec":"sshd"}}}}}\n'
+    )
+    log.write_text(
+        ev % ("E1", "EVENT_READ", "F0", '{"string":"/etc/ssh/sshd_config"}', 1)
+        + ev % ("E2", "EVENT_EXECUTE", "F1", '{"string":"/tmp/XIM"}', 2)
+    )
+    g = ProvenanceGraph.from_cdm([log], progress=False)
+    label = dict(zip(g.uuids, g.labels))
+    assert label["P"] == "XIM"
+    assert label["F1"] == "/tmp/XIM"
+    assert g.kinds[g.uuid_to_idx["P"]] == "process"
+
+
+def test_cli_skips_archives(tmp_path):
+    from attacktrail.cli import _expand
+
+    for name in ["logs.json", "logs.json.1", "logs.json.tar.gz", "report.pdf"]:
+        (tmp_path / name).write_text("")
+    found = _expand([str(tmp_path / "*")])
+    assert sorted(f.name for f in found) == ["logs.json", "logs.json.1"]
+
+
 def test_cli_ingest_round_trip(tmp_path):
     out = tmp_path / "graph"
     assert main(["ingest", str(FIXTURE), "-o", str(out)]) == 0
