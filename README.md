@@ -27,7 +27,7 @@ scoring possible.
 | Stage | What | Status |
 |---|---|---|
 | 1 | Stream DARPA CDM logs into a compact provenance graph | ✅ parser + tests |
-| 2 | Simple statistical baseline (the number to beat) | ⏳ |
+| 2 | Simple statistical baseline (the number to beat) | 🔨 rarity scorer + tests, not yet run on real data |
 | 3 | Graph neural network anomaly detector | ⏳ |
 | 4 | Attack-story reconstruction from flagged nodes and edges | ⏳ |
 | 5 | Evaluation vs. baseline and published systems (precision, recall, false alarms) | ⏳ |
@@ -47,6 +47,11 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -e ".[gnn,dev]"
 pytest
 
+# Get the data (~1.8 GB) and take a first look
+pip install -e ".[data]"
+python scripts/download_cadets.py
+attacktrail explore "data/raw/cadets/ta1-cadets-e3-official.json*" -n 1000000
+
 # Turn raw DARPA CDM JSON files into a graph
 attacktrail ingest "data/raw/cadets/ta1-cadets-e3-official.json*" -o data/graphs/cadets
 ```
@@ -57,7 +62,10 @@ attacktrail ingest "data/raw/cadets/ta1-cadets-e3-official.json*" -o data/graphs
 src/attacktrail/
   cdm.py      streaming parser for DARPA CDM JSON (never loads a whole file into memory)
   graph.py    compact provenance graph: node table + edge arrays on disk
+  explore.py  quick summary of raw logs: record kinds, event types, busiest processes
+  baseline.py rarity baseline: flags behaviour a process has rarely or never shown
   cli.py      `attacktrail` command
+scripts/      data download
 tests/        unit tests with a tiny hand-made attack log
 data/         raw and processed data (git-ignored)
 ```
