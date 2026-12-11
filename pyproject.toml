@@ -22,6 +22,7 @@ dependencies = [
 # Graph neural network stage (installed separately: PyTorch needs the CPU wheel index)
 gnn = ["torch", "torch-geometric"]
 dev = ["pytest", "ruff"]
+data = ["gdown"]
 
 [project.scripts]
 attacktrail = "attacktrail.cli:main"
