@@ -22,6 +22,18 @@ red teams ran realistic multi-day attacks on monitored hosts (FreeBSD, Linux, Wi
 every system event was logged. Ground-truth labels for the attack events are what make honest
 scoring possible.
 
+### Data notes (CADETS E3, first 1M records)
+
+- Roughly 110k records/s through the streaming parser on a laptop CPU; the first archive
+  alone unpacks to ~12 GB (3 files), all three to ~38 GB.
+- 90% of records are events. The most common (`READ`, `CLOSE`, `OPEN`, `FCNTL`, `MMAP`,
+  `LSEEK`) are dominated by monitoring jobs such as `lsof`, `find` and `vmstat`. That's
+  background noise a detector has to learn to ignore.
+- CADETS `FileObject` records carry **no path**. Names only appear on events
+  (`predicateObjectPath`). Counting *files*, only ~1% ever get a name; counting *actions*,
+  **88% of file-touching events hit a named file** (≈100% of reads, opens and executes).
+  The unnamed rest are mostly `CREATE_OBJECT` (pipes and sockets) and some `CLOSE`/`WRITE`.
+
 ## Roadmap
 
 | Stage | What | Status |
