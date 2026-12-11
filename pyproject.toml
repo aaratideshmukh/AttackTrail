@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "attacktrail"
+version = "0.1.0"
+description = "Detect hidden cyberattacks in system provenance graphs and reconstruct the attack story."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "numpy",
+    "pandas",
+    "scikit-learn",
+    "networkx",
+    "orjson",
+    "tqdm",
+]
+
+[project.optional-dependencies]
+# Graph neural network stage (installed separately: PyTorch needs the CPU wheel index)
+gnn = ["torch", "torch-geometric"]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+attacktrail = "attacktrail.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
