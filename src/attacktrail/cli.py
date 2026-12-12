@@ -84,6 +84,57 @@ def cmd_baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gnn(args: argparse.Namespace) -> int:
+    import json
+    import time
+
+    import numpy as np
+    import torch
+
+    from . import gnn
+    from .evaluate import evaluate
+    from .features import build_features
+    from .graph import load
+    from .labels import _ns, label_nodes, load_attacks
+
+    t0 = time.time()
+    if args.threads:
+        torch.set_num_threads(args.threads)
+    nodes, edges, events = load(args.graph)
+    split = _ns(args.train_until)
+    ts = edges["ts"]
+    train_w = gnn.make_windows(edges, (ts > 0) & (ts < split))
+    test_w = gnn.make_windows(edges, ts >= split)
+    print(f"windows: {len(train_w)} train ({len(train_w.src):,} edges), "
+          f"{len(test_w)} test ({len(test_w.src):,} edges) [{time.time() - t0:.0f}s]")
+    ids, offsets = build_features(nodes)
+    print(f"node features built [{time.time() - t0:.0f}s]")
+
+    model = gnn.EdgeTypeGNN(n_events=len(events), dim=args.dim, seed=args.seed)
+    info = gnn.train(model, train_w, ids, offsets, epochs=args.epochs, lr=args.lr,
+                     seed=args.seed)
+    print(f"trained [{time.time() - t0:.0f}s]")
+
+    scores = gnn.node_scores(model, test_w, ids, offsets, top_k=args.top_k)
+    malicious = label_nodes(nodes, edges, load_attacks(args.labels))
+    report = evaluate(scores, malicious, np.concatenate([test_w.src, test_w.dst]))
+    print(report)
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    torch.save(model.state_dict(), out / "model.pt")
+    (out / "report.txt").write_text(str(report) + "\n", encoding="utf-8")
+    (out / "history.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+    top = scores.head(args.save_top).rename("score").to_frame()
+    top = top.join(nodes.set_index("idx")[["kind", "label"]])
+    top["is_attack"] = top.index.isin(malicious["idx"])
+    top.index.name = "idx"
+    top.to_csv(out / "top_alerts.csv")
+    print(f"\nsaved model, report and top {args.save_top} alerts to {out} "
+          f"({(time.time() - t0) / 60:.1f} min)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="attacktrail", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -110,6 +161,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--save-top", type=int, default=200, help="alerts to save for inspection")
     p.add_argument("-o", "--out", default="runs/baseline", help="where to save results")
     p.set_defaults(func=cmd_baseline)
+
+    p = sub.add_parser("gnn", help="train the GNN on the clean period, score the rest")
+    p.add_argument("graph", help="graph folder written by `ingest`")
+    p.add_argument("--labels", required=True, help="attack indicator file (scoring only)")
+    p.add_argument("--train-until", default="2018-04-06T00:00:00Z",
+                   help="learn 'normal' only from activity before this UTC time")
+    p.add_argument("--epochs", type=int, default=5)
+    p.add_argument("--dim", type=int, default=64)
+    p.add_argument("--lr", type=float, default=1e-3)
+    p.add_argument("--top-k", type=int, default=3, help="node score = mean of top-k edges")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--threads", type=int, default=0, help="CPU threads (0 = torch default)")
+    p.add_argument("--save-top", type=int, default=200)
+    p.add_argument("-o", "--out", default="runs/gnn")
+    p.set_defaults(func=cmd_gnn)
 
     args = parser.parse_args(argv)
     return args.func(args)

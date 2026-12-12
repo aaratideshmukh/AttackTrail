@@ -56,7 +56,7 @@ scoring possible.
 | 1 | Stream DARPA CDM logs into a compact provenance graph | ✅ full CADETS graph built |
 | 1b | Ground-truth labels from DARPA's report | ✅ 56 attack nodes, checked against the data |
 | 2 | Simple statistical baseline (the number to beat) | ✅ AP 0.0052 (v1); see Results |
-| 3 | Graph neural network anomaly detector | ⏳ |
+| 3 | Graph neural network anomaly detector | ✅ AP 0.084 (16× baseline); see Results |
 | 4 | Attack-story reconstruction from flagged nodes and edges | ⏳ |
 | 5 | Evaluation vs. baseline and published systems (precision, recall, false alarms) | ⏳ |
 | 6 | API + web dashboard showing the attack graph; Docker; CI | ⏳ |
@@ -98,6 +98,36 @@ What this shows:
 The takeaway for the GNN: rarity of a single action isn't enough. The model needs
 **context** (who did it, what came before, what it connects to).
 
+### GNN: predict each action from its context
+
+Two GraphSAGE layers over 15-minute windows learn, from the clean days only, to predict
+*what kind of action* (read, write, execute, connect…) happens between two nodes given
+their neighbourhoods. An action the model finds surprising is an alert. The design was
+fixed before any GNN result was seen; see [`gnn.py`](src/attacktrail/gnn.py).
+
+| | ROC AUC | Avg. precision | recall@10 | recall@100 | recall@1,000 | first alert, attacks 1 / 2 / 3 / 4 |
+|---|---|---|---|---|---|---|
+| Rarity v1 (baseline) | 0.942 | 0.0052 | 0.2% | 1.9% | 19.0% | 1,272 / 250,489 / 1,272 / 1,272 |
+| **GNN** | **0.977** | **0.0844** | **5.4%** | **8.9%** | **50.0%** | **50 / 144 / 1 / 2** |
+
+```
+attacktrail gnn data/graphs/cadets --labels labels/cadets_e3.toml   # ~3 min on a laptop CPU
+```
+
+- **16× the baseline's average precision**, and every attack now surfaces within the
+  first 144 alerts (the baseline needed ~1,272, and ~250,000 for attack 2).
+- **The top 3 alerts are all attack:** the dropped file `/tmp/test`, the implant
+  `pEja72mA`, and the `sshd` process it tried to inject into. 12 attack nodes are in the
+  top 200, including `vUgefal`, `/tmp/XIM` and the exploited `nginx`.
+- **Attack 2, the baseline's blind spot (nginx doing something new), is found at #144**
+  via the exploited `nginx` process itself (rank 250,489 for the baseline). Which of
+  nginx's actions drove that score hasn't been analysed yet; that's the job of stage 4.
+- Cheap: 3.6M training edges, 5 epochs, **~2 minutes of CPU training**, no GPU.
+- **Still not solved:** precision at the very top is modest (about 1 in 17 of the top 200
+  is an attack node), and the median attack node is still deep in the list, because
+  benign oddities such as `links` browser sessions and periodic maintenance scripts also
+  surprise the model. Single run, seed 0.
+
 ## Quick start
 
 ```bash
@@ -126,6 +156,8 @@ src/attacktrail/
   baseline.py rarity baseline: flags behaviour a process has rarely or never shown
   labels.py   marks attack nodes from DARPA's indicators (for scoring only)
   evaluate.py AUC, average precision, recall@K, per-attack first-alert rank (tie-aware)
+  features.py hashed token features per node (name, folders, IP range, ports)
+  gnn.py      GraphSAGE edge-type predictor: training on clean days, surprise scoring
 labels/       attacker IPs, files and time windows per attack
   cli.py      `attacktrail` command
 scripts/      data download

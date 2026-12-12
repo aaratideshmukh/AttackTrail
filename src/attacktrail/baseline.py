@@ -139,12 +139,19 @@ class RarityBaseline:
         src, dst = edges["src"], edges["dst"]
         if mask is not None:
             s, src, dst = s[mask], src[mask], dst[mask]
-        node = np.concatenate([src, dst])
-        score = np.concatenate([s, s])
-        order = np.lexsort((-score, node))  # by node, then highest score first
-        node, score = node[order], score[order]
-        starts = np.flatnonzero(np.r_[True, node[1:] != node[:-1]])
-        rank = np.arange(len(node)) - np.repeat(starts, np.diff(np.r_[starts, len(node)]))
-        keep = rank < self.top_k
-        out = pd.Series(score[keep]).groupby(node[keep]).mean()
-        return out.sort_values(ascending=False)
+        return topk_node_scores(src, dst, s, self.top_k)
+
+
+def topk_node_scores(src: np.ndarray, dst: np.ndarray, edge_score: np.ndarray,
+                     top_k: int) -> pd.Series:
+    """Node score = mean of its top-k edge scores (an edge counts for both endpoints).
+    Shared by every detector so they are compared on equal terms."""
+    node = np.concatenate([src, dst])
+    score = np.concatenate([edge_score, edge_score])
+    order = np.lexsort((-score, node))  # by node, then highest score first
+    node, score = node[order], score[order]
+    starts = np.flatnonzero(np.r_[True, node[1:] != node[:-1]])
+    rank = np.arange(len(node)) - np.repeat(starts, np.diff(np.r_[starts, len(node)]))
+    keep = rank < top_k
+    out = pd.Series(score[keep]).groupby(node[keep]).mean()
+    return out.sort_values(ascending=False)
