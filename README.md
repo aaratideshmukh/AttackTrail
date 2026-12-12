@@ -13,7 +13,10 @@ that don't fit, and stitches them back into a readable attack timeline:
    (outside)            (web server)        (dropped file)               (backdoor)          (phones home)
 ```
 
-![AttackTrail dashboard: the incident list, the attack graph of incident #2 with the answer key on, and its timeline](docs/dashboard.png)
+**▶ [Live demo: explore the dashboard in your browser](https://aaratideshmukh.github.io/AttackTrail/)**
+(or [jump straight to the biggest attack story, answer key on](https://aaratideshmukh.github.io/AttackTrail/#incident=2&key=1))
+
+[![AttackTrail dashboard: the incident list, the attack graph of incident #2 with the answer key on, and its timeline](docs/dashboard.png)](https://aaratideshmukh.github.io/AttackTrail/#incident=2&key=1)
 
 *The dashboard ([below](#dashboard)): an attack story rebuilt from the detector's alerts.
 Dashed red rings are DARPA's answer key, shown only for judging; the detector never sees it.*
@@ -207,6 +210,10 @@ names and surprise scores) with its timeline, the top alerts, training curves an
 per-attack ranks. An **answer key** toggle overlays DARPA's ground truth for judging.
 `dashboard.html#incident=2&key=1` opens a given incident directly.
 
+The [live demo](https://aaratideshmukh.github.io/AttackTrail/) is the same file (seed 0
+run), served by GitHub Pages from [`docs/index.html`](docs/index.html). To refresh it:
+`attacktrail dashboard runs/gnn -o docs/index.html`.
+
 Audit logs are attacker-controlled (a file can be named anything, including HTML), so the
 page only ever inserts log text as plain text, never as markup. A test checks that a
 malicious file name can't break out of the page.
@@ -262,7 +269,7 @@ src/attacktrail/
   cli.py      `attacktrail` command
 labels/       attacker IPs, files and time windows per attack
 scripts/      data download
-docs/         dashboard screenshot
+docs/         live demo page (GitHub Pages) and dashboard screenshot
 tests/        unit tests with a tiny hand-made attack log
 data/         raw and processed data (git-ignored)
 ```
