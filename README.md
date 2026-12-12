@@ -57,7 +57,7 @@ scoring possible.
 | 1b | Ground-truth labels from DARPA's report | ✅ 56 attack nodes, checked against the data |
 | 2 | Simple statistical baseline (the number to beat) | ✅ AP 0.0052 (v1); see Results |
 | 3 | Graph neural network anomaly detector | ✅ AP 0.084 (16× baseline); see Results |
-| 4 | Attack-story reconstruction from flagged nodes and edges | ⏳ |
+| 4 | Attack-story reconstruction from flagged nodes and edges | ✅ first version; see Results |
 | 5 | Evaluation vs. baseline and published systems (precision, recall, false alarms) | ⏳ |
 | 6 | API + web dashboard showing the attack graph; Docker; CI | ⏳ |
 
@@ -128,6 +128,52 @@ attacktrail gnn data/graphs/cadets --labels labels/cadets_e3.toml   # ~3 min on 
   benign oddities such as `links` browser sessions and periodic maintenance scripts also
   surprise the model. Single run, seed 0.
 
+### Attack stories: from alerts to a timeline
+
+[`story.py`](src/attacktrail/story.py) takes the GNN's **top 100 alerts**, links them
+through its most surprising actions (top 0.1%), keeps busy "hub" files from gluing
+unrelated activity together, and prints each group as a timeline. It uses no labels;
+they are only used afterwards to judge the groups. The design was fixed before looking
+at any output.
+
+```
+attacktrail story data/graphs/cadets --run runs/gnn --labels labels/cadets_e3.toml
+```
+
+**Best story (incident #3: 15 nodes, 12 of them attack nodes, covering attacks 1, 3 and 4)**,
+excerpt, compared with DARPA's report:
+
+```
+04-06 15:23  nginx     LSEEK      /etc/passwd            exploited web server reads accounts
+04-06 15:33  vUgefal   EXECUTE    /tmp/vUgefal           dropped implant starts
+04-06 15:33  vUgefal   CONNECT    -> 139.123.0.113:80    calls the attacker's server
+04-06 15:43  vUgefal   CONNECT    -> 61.167.39.128:80    network recon ("nrtcp" in the report)
+04-12 18:00  nginx     RECVFROM   <- 25.159.96.207       re-exploited
+04-12 18:12  nginx     WRITE      /tmp/minions           drops the micro-APT implant
+04-12 18:12  minions   EXECUTE    /tmp/minions           runs it
+04-12 18:17  nginx     WRITE      /tmp/font              drops another
+04-12 18:21  XIM       LSEEK      /etc/passwd            root implant reads accounts
+04-13 13:08  nginx     MODIFY_PROCESS  /tmp              back again on day 4
+```
+
+| From the top 100 alerts | Result |
+|---|---|
+| Groups built | 28 incidents + 10 single-node alerts |
+| Attack incidents | **#3** (12/15 attack nodes, attacks 1+3+4), **#16** (4/4, the `/tmp/test` runs of attack 3), **#2** (1/3, the `sshd` that attack 4 tried to inject into) |
+| False incidents | 25, mostly 3–9 nodes |
+
+What doesn't work yet:
+
+- **The #1 incident is benign:** 95 nodes of a recurring `sendmail` queue job. Incidents are
+  ranked by the *sum* of their alert scores, which favours big groups. Ranking by the
+  strongest alert instead is the obvious next step; it was not tried here, to avoid tuning
+  on test output.
+- **Separate attack days merge into one story.** Each attack used a *different* nginx
+  process; the days join through `/tmp`, `/var/log` and `/etc/passwd`, which every attack
+  touched but which are too quiet to count as hubs. It reads as one campaign, which is
+  arguably true, but splitting by time gaps would give one story per break-in.
+- **Attack 2** appears only as context lines inside incident #3, not with its own story.
+
 ## Quick start
 
 ```bash
@@ -158,6 +204,7 @@ src/attacktrail/
   evaluate.py AUC, average precision, recall@K, per-attack first-alert rank (tie-aware)
   features.py hashed token features per node (name, folders, IP range, ports)
   gnn.py      GraphSAGE edge-type predictor: training on clean days, surprise scoring
+  story.py    groups alerts into incidents and writes readable timelines
 labels/       attacker IPs, files and time windows per attack
   cli.py      `attacktrail` command
 scripts/      data download

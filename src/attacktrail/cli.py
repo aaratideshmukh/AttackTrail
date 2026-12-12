@@ -125,6 +125,9 @@ def cmd_gnn(args: argparse.Namespace) -> int:
     torch.save(model.state_dict(), out / "model.pt")
     (out / "report.txt").write_text(str(report) + "\n", encoding="utf-8")
     (out / "history.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+    config = {"dim": args.dim, "n_events": len(events), "train_until": args.train_until,
+              "top_k": args.top_k, "seed": args.seed}
+    (out / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     top = scores.head(args.save_top).rename("score").to_frame()
     top = top.join(nodes.set_index("idx")[["kind", "label"]])
     top["is_attack"] = top.index.isin(malicious["idx"])
@@ -132,6 +135,53 @@ def cmd_gnn(args: argparse.Namespace) -> int:
     top.to_csv(out / "top_alerts.csv")
     print(f"\nsaved model, report and top {args.save_top} alerts to {out} "
           f"({(time.time() - t0) / 60:.1f} min)")
+    return 0
+
+
+def cmd_story(args: argparse.Namespace) -> int:
+    import json
+    import time
+
+    import torch
+
+    from . import gnn, story
+    from .baseline import topk_node_scores
+    from .features import build_features
+    from .graph import load
+    from .labels import _ns, label_nodes, load_attacks
+
+    t0 = time.time()
+    run = Path(args.run)
+    cfg_file = run / "config.json"
+    cfg = json.loads(cfg_file.read_text()) if cfg_file.exists() else {}
+    nodes, edges, events = load(args.graph)
+    train_until = cfg.get("train_until", "2018-04-06T00:00:00Z")
+    test_mask = edges["ts"] >= _ns(train_until)
+    test_w = gnn.make_windows(edges, test_mask)
+    ids, offsets = build_features(nodes)
+    model = gnn.EdgeTypeGNN(n_events=cfg.get("n_events", len(events)), dim=cfg.get("dim", 64))
+    model.load_state_dict(torch.load(run / "model.pt", weights_only=True))
+    es = gnn.edge_scores(model, test_w, ids, offsets)
+    ns = topk_node_scores(test_w.src, test_w.dst, es, cfg.get("top_k", 3))
+    print(f"scored {len(es):,} edges with the saved model [{time.time() - t0:.0f}s]")
+
+    incidents = story.build_incidents(test_w.src, test_w.dst, test_w.event, es, ns,
+                                      n_seeds=args.seeds, edge_q=args.edge_q,
+                                      hub_degree=args.hub_degree)
+    multi = [i for i in incidents if len(i.members) > 1]
+    timelines = {i.rank: story.timeline(i, edges, nodes, events, mask=test_mask) for i in multi}
+    report = story.render(incidents, timelines, nodes)
+    (run / "stories.md").write_text(report, encoding="utf-8")
+
+    j = story.judge(incidents, label_nodes(nodes, edges, load_attacks(args.labels)))
+    j.to_csv(run / "stories_judged.csv", index=False)
+    print(f"{len(multi)} incidents + {len(incidents) - len(multi)} single-node alerts "
+          f"from the top {args.seeds} alerts")
+    print("\nincidents vs ground truth (evaluation only):")
+    print(j[j["nodes"] > 1].to_string(index=False))
+    single_hits = j[(j["nodes"] == 1) & (j["attack_nodes"] > 0)]
+    print(f"\nsingle-node alerts that are attack nodes: {len(single_hits)}")
+    print(f"\nwrote {run / 'stories.md'} ({time.time() - t0:.0f}s)")
     return 0
 
 
@@ -176,6 +226,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--save-top", type=int, default=200)
     p.add_argument("-o", "--out", default="runs/gnn")
     p.set_defaults(func=cmd_gnn)
+
+    p = sub.add_parser("story", help="group a trained GNN's alerts into attack stories")
+    p.add_argument("graph", help="graph folder written by `ingest`")
+    p.add_argument("--run", default="runs/gnn", help="folder with model.pt from `gnn`")
+    p.add_argument("--labels", required=True, help="attack indicator file (evaluation only)")
+    p.add_argument("--seeds", type=int, default=100, help="top alerts to build stories from")
+    p.add_argument("--edge-q", type=float, default=0.999,
+                   help="edges above this quantile of surprise count as suspicious")
+    p.add_argument("--hub-degree", type=int, default=500,
+                   help="nodes with more distinct neighbours than this never link incidents")
+    p.set_defaults(func=cmd_story)
 
     args = parser.parse_args(argv)
     return args.func(args)
