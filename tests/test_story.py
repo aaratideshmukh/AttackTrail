@@ -65,6 +65,48 @@ def test_timeline_reads_like_a_story():
     assert "nginx" in md and "EXECUTE" in md and "single-node" in md.lower()
 
 
+def _two_day_toy():
+    """Day 1 (window 0): nginx(0) writes /tmp/a(1), a(2) runs it, both touch /tmp(10).
+    Day 4 (window 300): nginx(3) writes /tmp/b(4), b(5) runs it, both touch /tmp(10)."""
+    e = [(0, 1, WRITE, 9.0, 0), (1, 2, EXEC, 9.0, 0), (0, 10, WRITE, 9.0, 0),
+         (2, 10, WRITE, 9.0, 1),
+         (3, 4, WRITE, 9.0, 300), (4, 5, EXEC, 9.0, 300), (3, 10, WRITE, 9.0, 300),
+         (5, 10, WRITE, 9.0, 301)]
+    a = np.array(e)
+    return (a[:, 0].astype(int), a[:, 1].astype(int), a[:, 2].astype(int), a[:, 3],
+            a[:, 4].astype(int))
+
+
+def test_time_gap_splits_separate_break_ins():
+    src, dst, ev, score, win = _two_day_toy()
+    ns = topk_node_scores(src, dst, score, top_k=1)
+    split = build_incidents(src, dst, ev, score, ns, window=win, n_seeds=7, edge_q=0.0,
+                            gap_hours=2.0)
+    multi = [set(i.members) for i in split if len(i.members) > 1]
+    assert sorted(multi, key=min) == [{0, 1, 2, 10}, {3, 4, 5, 10}]  # /tmp in both stories
+    day1 = next(i for i in split if 0 in i.members)
+    assert day1.start_ns == 0 and day1.end_ns == 2 * 15 * 60 * 10**9
+
+    joined = build_incidents(src, dst, ev, score, ns, window=win, n_seeds=7, edge_q=0.0,
+                             gap_hours=None)
+    assert [set(i.members) for i in joined if len(i.members) > 1] == [{0, 1, 2, 3, 4, 5, 10}]
+
+
+def test_rank_by_max_puts_the_strongest_alert_first():
+    # blob: process 0 touches files 1..6 (score 5 each); pair: 20 -> 21 (score 9)
+    e = [(0, f, WRITE, 5.0) for f in range(1, 7)] + [(20, 21, EXEC, 9.0)]
+    a = np.array(e)
+    src, dst, ev, score = a[:, 0].astype(int), a[:, 1].astype(int), a[:, 2].astype(int), a[:, 3]
+    ns = topk_node_scores(src, dst, score, top_k=1)
+    first = {
+        how: build_incidents(src, dst, ev, score, ns, n_seeds=9, edge_q=0.0,
+                             rank_by=how)[0].members
+        for how in ("sum", "max")
+    }
+    assert first["sum"] == [0, 1, 2, 3, 4, 5, 6]  # 7 seeds x 5 = 35 > 18
+    assert first["max"] == [20, 21]  # strongest alert 9 > 5
+
+
 def test_judge_measures_purity():
     _nodes, edges, score = _toy()
     ns = topk_node_scores(edges["src"], edges["dst"], score, top_k=1)

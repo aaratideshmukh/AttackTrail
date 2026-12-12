@@ -42,6 +42,8 @@ class Windows:
     dst: np.ndarray
     event: np.ndarray
     bounds: np.ndarray
+    number: np.ndarray  # window number of each window (ts // window_ns)
+    window_ns: int = WINDOW_NS
 
     def __len__(self) -> int:
         return len(self.bounds) - 1
@@ -49,6 +51,10 @@ class Windows:
     def get(self, i: int):
         a, b = self.bounds[i], self.bounds[i + 1]
         return self.src[a:b], self.dst[a:b], self.event[a:b]
+
+    def edge_window(self) -> np.ndarray:
+        """Window number of every edge row (aligned with src/dst/event)."""
+        return np.repeat(self.number, np.diff(self.bounds))
 
 
 def make_windows(edges: dict, mask: np.ndarray, window_ns: int = WINDOW_NS) -> Windows:
@@ -59,7 +65,8 @@ def make_windows(edges: dict, mask: np.ndarray, window_ns: int = WINDOW_NS) -> W
     w = df["w"].to_numpy()
     starts = np.flatnonzero(np.r_[True, w[1:] != w[:-1]]) if len(w) else np.empty(0, int)
     bounds = np.r_[starts, len(w)].astype(np.int64)
-    return Windows(df["s"].to_numpy(), df["d"].to_numpy(), df["e"].to_numpy(), bounds)
+    return Windows(df["s"].to_numpy(), df["d"].to_numpy(), df["e"].to_numpy(), bounds,
+                   w[starts].astype(np.int64), window_ns)
 
 
 class EdgeTypeGNN(nn.Module):

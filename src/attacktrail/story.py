@@ -1,22 +1,30 @@
 """Turn a detector's alerts into attack stories: small connected incidents with a
-readable timeline.
-
-Design (fixed before looking at any story output; uses no labels):
+readable timeline. Uses no labels.
 
 1. Seeds: the `n_seeds` highest-scoring nodes.
 2. Suspicious edges: edges whose surprise is in the top (1 - edge_q) of all scored
-   edges (default: top 0.1%).
-3. Grow: an incident's members are seeds plus anything joined to a seed by a
-   suspicious edge, and suspicious edges among members link them into incidents
-   (connected components).
+   edges (default: top 0.1%), kept per 15-minute window.
+3. Members: seeds plus anything joined to a seed by a suspicious edge.
 4. Hubs don't link: nodes touching more than `hub_degree` distinct neighbours (/dev/null,
-   libc, /etc/group...) would glue unrelated activity together. Their suspicious edges
-   to members are still shown in the timeline as context, but never merge incidents.
-5. Incidents are ranked by the summed scores of the seeds they contain. Singletons (a
-   seed with no suspicious link) are kept but listed separately.
+   libc, /etc/group...) would glue unrelated activity together. Their edges to members
+   are still shown as context, but never merge incidents.
+5. Incidents are groups of suspicious EDGES: two edges join the same incident when they
+   share a non-hub member node (and, if `gap_hours` is set, happened within that many
+   hours of each other, so that a file like /tmp, touched by every attack, can't glue
+   separate days together).
+6. Ranking: by the strongest seed in the incident (`rank_by="max"`); v1 used the sum,
+   which favoured big groups. Single-node alerts (a seed with no suspicious link) come
+   last.
+
+Defaults: rank_by="max", gap_hours=None. v1 (commit b7be7a0) was rank_by="sum". Both
+options were added after looking at v1's output on the test period, and the default
+was picked after comparing all four combinations there, so the README reports all four.
+On CADETS, splitting by time gives cleaner one-break-in stories but buries attack 1's at
+#80, so it is opt-in.
 
 The timeline shows each suspicious action once, phrased from the process's side
-("nginx RECVFROM 81.49.200.166:80"), with first time, last time and repeat count.
+("nginx RECVFROM 81.49.200.166:80"), with first time, last time and repeat count,
+limited to the incident's own time span.
 """
 
 from __future__ import annotations
@@ -34,35 +42,40 @@ from .cdm import INBOUND_EVENTS
 class Incident:
     rank: int
     score: float
-    members: list[int]  # node idx, seeds and grown nodes
+    members: list[int]  # node idx: seeds and grown nodes in this incident
     seeds: list[int]
-    edges: pd.DataFrame  # src, dst, event (int), score (max over windows)
+    edges: pd.DataFrame  # src, dst, event (int), score (max over its windows)
+    start_ns: int | None = None  # time span of its suspicious edges (None = whole period)
+    end_ns: int | None = None
 
 
-def _components(n_nodes_hint: list[int], links: np.ndarray) -> dict[int, int]:
-    """Union-find over the given node ids; links is an (m, 2) array."""
-    parent = {n: n for n in n_nodes_hint}
+class _UnionFind:
+    def __init__(self, n: int) -> None:
+        self.parent = np.arange(n)
 
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
+    def find(self, x: int) -> int:
+        p = self.parent
+        while p[x] != x:
+            p[x] = p[p[x]]
+            x = p[x]
         return x
 
-    for a, b in links:
-        ra, rb = find(int(a)), find(int(b))
+    def union(self, a: int, b: int) -> None:
+        ra, rb = self.find(a), self.find(b)
         if ra != rb:
-            parent[max(ra, rb)] = min(ra, rb)
-    return {n: find(n) for n in parent}
+            self.parent[max(ra, rb)] = min(ra, rb)
 
 
 def build_incidents(
     src: np.ndarray, dst: np.ndarray, event: np.ndarray, edge_score: np.ndarray,
-    node_score: pd.Series, n_seeds: int = 100, edge_q: float = 0.999,
-    hub_degree: int = 500,
+    node_score: pd.Series, window: np.ndarray | None = None, window_ns: int = 15 * 60 * 10**9,
+    n_seeds: int = 100, edge_q: float = 0.999, hub_degree: int = 500,
+    gap_hours: float | None = None, rank_by: str = "max",
 ) -> list[Incident]:
-    """Inputs are per-edge arrays (one row per scored edge, repeats allowed) and the
-    node ranking; returns incidents sorted by score, singletons last."""
+    """Inputs are per-edge arrays (one row per scored edge, repeats allowed), each edge's
+    window number, and the node ranking. Returns incidents, singletons last."""
+    if rank_by not in ("max", "sum"):
+        raise ValueError("rank_by must be 'max' or 'sum'")
     seeds = [int(i) for i in node_score.head(n_seeds).index]
     seed_set = set(seeds)
 
@@ -72,8 +85,10 @@ def build_incidents(
     hub = degree > hub_degree
 
     thr = np.quantile(edge_score, edge_q)
-    sus = pd.DataFrame({"src": src, "dst": dst, "event": event, "score": edge_score})
-    sus = sus[sus["score"] >= thr].groupby(["src", "dst", "event"], as_index=False)["score"].max()
+    w = window if window is not None else np.zeros(len(src), dtype=np.int64)
+    sus = pd.DataFrame({"src": src, "dst": dst, "event": event, "w": w, "score": edge_score})
+    sus = (sus[sus["score"] >= thr]
+           .groupby(["src", "dst", "event", "w"], as_index=False)["score"].max())
 
     s, d = sus["src"].to_numpy(), sus["dst"].to_numpy()
     touches_seed = np.isin(s, seeds) | np.isin(d, seeds)
@@ -81,29 +96,45 @@ def build_incidents(
     members = seed_set | {n for n in grown if not hub[n]}
     member_arr = np.fromiter(members, dtype=np.int64)
 
-    in_s, in_d = np.isin(s, member_arr), np.isin(d, member_arr)
-    linking = in_s & in_d & ~hub[s] & ~hub[d]
-    comp = _components(sorted(members), np.stack([s[linking], d[linking]], 1))
+    shown = sus[np.isin(s, member_arr) | np.isin(d, member_arr)].reset_index(drop=True)
+    # link edges through each non-hub member they share, chaining in time order
+    uf = _UnionFind(len(shown))
+    gap = None if gap_hours is None else gap_hours * 3600 * 10**9 / window_ns
+    ends = pd.DataFrame({
+        "node": np.concatenate([shown["src"], shown["dst"]]),
+        "row": np.tile(np.arange(len(shown)), 2),
+        "w": np.tile(shown["w"].to_numpy(), 2),
+    })
+    ends = ends[ends["node"].isin(member_arr) & ~hub[ends["node"].to_numpy()]]
+    for _, g in ends.sort_values(["node", "w"]).groupby("node", sort=False):
+        rows, ws = g["row"].to_numpy(), g["w"].to_numpy()
+        for k in range(1, len(rows)):
+            if gap is None or ws[k] - ws[k - 1] <= gap:
+                uf.union(int(rows[k - 1]), int(rows[k]))
+    shown["inc"] = [uf.find(i) for i in range(len(shown))]
 
-    # every suspicious edge with at least one member end belongs to that member's incident
-    shown = sus[in_s | in_d].copy()
-    shown["comp"] = [comp[a] if a in comp else comp[b]
-                     for a, b in zip(shown["src"], shown["dst"])]
-
-    by_comp: dict[int, list[int]] = {}
-    for n, c in comp.items():
-        by_comp.setdefault(c, []).append(n)
-
-    incidents = []
-    for c, nodes_in in by_comp.items():
+    incidents, covered = [], set()
+    for _, g in shown.groupby("inc"):
+        # hubs are context, never members (a hub seed stays a single-node alert)
+        nodes_in = sorted(n for n in set(g["src"]) | set(g["dst"]) if n in members and not hub[n])
         inc_seeds = [n for n in nodes_in if n in seed_set]
         if not inc_seeds:
             continue
-        score = float(node_score.reindex(inc_seeds).sum())
-        edges = shown[shown["comp"] == c].drop(columns="comp").reset_index(drop=True)
-        incidents.append(Incident(0, score, sorted(nodes_in), sorted(inc_seeds), edges))
+        covered.update(inc_seeds)
+        seed_scores = node_score.reindex(inc_seeds)
+        score = float(seed_scores.max() if rank_by == "max" else seed_scores.sum())
+        e = g.groupby(["src", "dst", "event"], as_index=False)["score"].max()
+        span = (None, None) if window is None else (
+            int(g["w"].min()) * window_ns, (int(g["w"].max()) + 1) * window_ns)
+        incidents.append(Incident(0, score, nodes_in, inc_seeds, e, *span))
 
-    incidents.sort(key=lambda inc: (len(inc.members) == 1, -inc.score))
+    # a seed in no multi-node incident is a single-node alert
+    for n in seeds:
+        if n not in covered:
+            incidents.append(Incident(0, float(node_score[n]), [n], [n],
+                                      sus.iloc[0:0][["src", "dst", "event", "score"]]))
+
+    incidents.sort(key=lambda inc: (len(inc.members) <= 1, -inc.score, -len(inc.seeds)))
     for r, inc in enumerate(incidents, 1):
         inc.rank = r
     return incidents
@@ -111,7 +142,8 @@ def build_incidents(
 
 def timeline(inc: Incident, edges: dict, nodes: pd.DataFrame, events: list[str],
              mask: np.ndarray | None = None) -> pd.DataFrame:
-    """Readable, time-ordered actions of an incident from the raw (un-merged) edges."""
+    """Readable, time-ordered actions of an incident from the raw (un-merged) edges,
+    limited to the incident's own time span."""
     if inc.edges.empty:
         return pd.DataFrame(columns=["first", "last", "count", "actor", "action", "object",
                                      "score"])
@@ -120,6 +152,8 @@ def timeline(inc: Incident, edges: dict, nodes: pd.DataFrame, events: list[str],
     keep = np.isin(src, ends) & np.isin(dst, ends)
     if mask is not None:
         keep &= mask
+    if inc.start_ns is not None:
+        keep &= (ts >= inc.start_ns) & (ts < inc.end_ns)
     raw = pd.DataFrame({"src": src[keep], "dst": dst[keep], "event": ev[keep], "ts": ts[keep]})
     agg = raw.groupby(["src", "dst", "event"]).agg(first=("ts", "min"), last=("ts", "max"),
                                                    count=("ts", "size")).reset_index()

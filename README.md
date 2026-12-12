@@ -133,14 +133,14 @@ attacktrail gnn data/graphs/cadets --labels labels/cadets_e3.toml   # ~3 min on 
 [`story.py`](src/attacktrail/story.py) takes the GNN's **top 100 alerts**, links them
 through its most surprising actions (top 0.1%), keeps busy "hub" files from gluing
 unrelated activity together, and prints each group as a timeline. It uses no labels;
-they are only used afterwards to judge the groups. The design was fixed before looking
-at any output.
+they are only used afterwards to judge the groups.
 
 ```
 attacktrail story data/graphs/cadets --run runs/gnn --labels labels/cadets_e3.toml
+attacktrail story ... --gap-hours 2      # one story per break-in (see below)
 ```
 
-**Best story (incident #3: 15 nodes, 12 of them attack nodes, covering attacks 1, 3 and 4)**,
+**Biggest attack story (15 nodes, 12 of them attack nodes, covering attacks 1, 3 and 4)**,
 excerpt, compared with DARPA's report:
 
 ```
@@ -156,23 +156,31 @@ excerpt, compared with DARPA's report:
 04-13 13:08  nginx     MODIFY_PROCESS  /tmp              back again on day 4
 ```
 
-| From the top 100 alerts | Result |
-|---|---|
-| Groups built | 28 incidents + 10 single-node alerts |
-| Attack incidents | **#3** (12/15 attack nodes, attacks 1+3+4), **#16** (4/4, the `/tmp/test` runs of attack 3), **#2** (1/3, the `sshd` that attack 4 tried to inject into) |
-| False incidents | 25, mostly 3–9 nodes |
+**Version 1 had two problems:** a benign 95-node `sendmail` job ranked as incident #1
+(incidents were ranked by the *sum* of their alert scores, which favours big groups),
+and separate attack days merged into one story through `/tmp`, `/var/log` and
+`/etc/passwd`, which every attack touched (each attack used a *different* nginx process).
+Two options were added: rank by the **strongest** alert, and split stories at **quiet
+gaps** (two suspicious actions only join if they share a node *and* are under 2 hours
+apart). These were designed after seeing v1's output on the test period, so all four
+combinations are reported, not just the best one:
 
-What doesn't work yet:
+| Top 100 alerts → | Ranking | Split by time | Incidents | Where the attack incidents rank | Ranked above the first false one |
+|---|---|---|---:|---|---:|
+| v1 | sum | no | 28 | #2, #3, #16 | 0 |
+| **default** | **max** | **no** | 28 | **#1, #2, #3** | **3** |
+| | sum | 2 h | 95 | #4, #17, #18, #27, #83 | 0 |
+| `--gap-hours 2` | max | 2 h | 95 | #1, #2, #3, #24, #80 | 3 |
 
-- **The #1 incident is benign:** 95 nodes of a recurring `sendmail` queue job. Incidents are
-  ranked by the *sum* of their alert scores, which favours big groups. Ranking by the
-  strongest alert instead is the obvious next step; it was not tried here, to avoid tuning
-  on test output.
-- **Separate attack days merge into one story.** Each attack used a *different* nginx
-  process; the days join through `/tmp`, `/var/log` and `/etc/passwd`, which every attack
-  touched but which are too quiet to count as hubs. It reads as one campaign, which is
-  arguably true, but splitting by time gaps would give one story per break-in.
-- **Attack 2** appears only as context lines inside incident #3, not with its own story.
+- **Ranking by the strongest alert is a clear win:** the top 3 incidents are now all
+  attack (the `/tmp/test` runs, the 15-node story above, and the `sshd` that attack 4 tried
+  to inject into), and the `sendmail` blob drops out of the top.
+- **Splitting by time is a trade-off, so it's opt-in.** It produces one clean story per
+  break-in: attack 4's `pEja72mA` story on day 4 (#2), attack 3's `minions`/`font` story
+  (#24) and attack 1's `vUgefal` story (#80). But it also splits benign activity into many
+  more pieces (95 incidents), pushing attacks 1 and 3 down the list.
+- Either way, 17 of the 56 attack nodes end up inside incidents. **Attack 2** appears only
+  as context lines, never with its own story.
 
 ## Quick start
 

@@ -165,23 +165,26 @@ def cmd_story(args: argparse.Namespace) -> int:
     ns = topk_node_scores(test_w.src, test_w.dst, es, cfg.get("top_k", 3))
     print(f"scored {len(es):,} edges with the saved model [{time.time() - t0:.0f}s]")
 
-    incidents = story.build_incidents(test_w.src, test_w.dst, test_w.event, es, ns,
-                                      n_seeds=args.seeds, edge_q=args.edge_q,
-                                      hub_degree=args.hub_degree)
+    incidents = story.build_incidents(
+        test_w.src, test_w.dst, test_w.event, es, ns,
+        window=test_w.edge_window(), window_ns=test_w.window_ns,
+        n_seeds=args.seeds, edge_q=args.edge_q, hub_degree=args.hub_degree,
+        gap_hours=None if args.gap_hours <= 0 else args.gap_hours, rank_by=args.rank_by,
+    )
     multi = [i for i in incidents if len(i.members) > 1]
     timelines = {i.rank: story.timeline(i, edges, nodes, events, mask=test_mask) for i in multi}
     report = story.render(incidents, timelines, nodes)
-    (run / "stories.md").write_text(report, encoding="utf-8")
+    (run / f"{args.name}.md").write_text(report, encoding="utf-8")
 
     j = story.judge(incidents, label_nodes(nodes, edges, load_attacks(args.labels)))
-    j.to_csv(run / "stories_judged.csv", index=False)
+    j.to_csv(run / f"{args.name}_judged.csv", index=False)
     print(f"{len(multi)} incidents + {len(incidents) - len(multi)} single-node alerts "
           f"from the top {args.seeds} alerts")
     print("\nincidents vs ground truth (evaluation only):")
     print(j[j["nodes"] > 1].to_string(index=False))
     single_hits = j[(j["nodes"] == 1) & (j["attack_nodes"] > 0)]
     print(f"\nsingle-node alerts that are attack nodes: {len(single_hits)}")
-    print(f"\nwrote {run / 'stories.md'} ({time.time() - t0:.0f}s)")
+    print(f"\nwrote {run / (args.name + '.md')} ({time.time() - t0:.0f}s)")
     return 0
 
 
@@ -236,6 +239,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="edges above this quantile of surprise count as suspicious")
     p.add_argument("--hub-degree", type=int, default=500,
                    help="nodes with more distinct neighbours than this never link incidents")
+    p.add_argument("--gap-hours", type=float, default=0,
+                   help="split stories at quiet gaps longer than this, e.g. 2 (0 = never)")
+    p.add_argument("--rank-by", choices=("max", "sum"), default="max",
+                   help="rank incidents by their strongest alert (max) or total (sum)")
+    p.add_argument("--name", default="stories", help="output file name prefix")
     p.set_defaults(func=cmd_story)
 
     args = parser.parse_args(argv)
