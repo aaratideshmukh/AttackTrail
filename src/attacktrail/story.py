@@ -214,6 +214,41 @@ def render(incidents: list[Incident], timelines: dict[int, pd.DataFrame],
     return "\n".join(out) + "\n"
 
 
+def to_json(incidents: list[Incident], timelines: dict[int, pd.DataFrame],
+            nodes: pd.DataFrame, events: list[str], attack_of: dict | None = None,
+            max_lines: int = 60) -> list[dict]:
+    """Multi-node incidents as plain data for the dashboard. `attack_of` (node idx ->
+    attack name) comes from the labels and is only shown as an optional answer key."""
+    label = nodes.set_index("idx")["label"]
+    kind = nodes.set_index("idx")["kind"]
+    attack_of = attack_of or {}
+    out = []
+    for inc in incidents:
+        if len(inc.members) <= 1:
+            continue
+        ids = set(inc.members) | set(inc.edges["src"]) | set(inc.edges["dst"])
+        seeds = set(inc.seeds)
+        tl = timelines.get(inc.rank, pd.DataFrame())
+        out.append({
+            "rank": inc.rank, "score": round(inc.score, 3),
+            "start": _t(tl["first"].min()) if len(tl) else "",
+            "end": _t(tl["last"].max()) if len(tl) else "",
+            "nodes": [{
+                "id": int(n), "label": str(label.get(n) or ""), "kind": str(kind.get(n)),
+                "seed": n in seeds, "member": n in inc.members,
+                "attack": attack_of.get(n, ""),
+            } for n in sorted(ids)],
+            "links": [{"src": int(r.src), "dst": int(r.dst),
+                       "event": events[r.event].removeprefix("EVENT_"),
+                       "score": round(float(r.score), 3)} for r in inc.edges.itertuples()],
+            "timeline": [{"time": _t(r.first), "count": int(r.count) if r.count == r.count else 0,
+                          "actor": r.actor, "action": r.action, "object": r.object}
+                         for r in tl.head(max_lines).itertuples()],
+            "more": max(0, len(tl) - max_lines),
+        })
+    return out
+
+
 def judge(incidents: list[Incident], malicious: pd.DataFrame) -> pd.DataFrame:
     """For each incident: how many members are attack nodes, and which attacks. Uses the
     labels, so only for evaluation."""

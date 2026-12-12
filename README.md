@@ -13,7 +13,10 @@ that don't fit, and stitches them back into a readable attack timeline:
    (outside)            (web server)        (dropped file)               (backdoor)          (phones home)
 ```
 
-> 🚧 Work in progress. Results below are filled in as each stage lands; nothing is claimed until it's measured.
+![AttackTrail dashboard: the incident list, the attack graph of incident #2 with the answer key on, and its timeline](docs/dashboard.png)
+
+*The dashboard ([below](#dashboard)): an attack story rebuilt from the detector's alerts.
+Dashed red rings are DARPA's answer key, shown only for judging; the detector never sees it.*
 
 ## Data
 
@@ -56,10 +59,10 @@ scoring possible.
 | 1 | Stream DARPA CDM logs into a compact provenance graph | ✅ full CADETS graph built |
 | 1b | Ground-truth labels from DARPA's report | ✅ 56 attack nodes, checked against the data |
 | 2 | Simple statistical baseline (the number to beat) | ✅ AP 0.0052 (v1); see Results |
-| 3 | Graph neural network anomaly detector | ✅ AP 0.084 (16× baseline); see Results |
-| 4 | Attack-story reconstruction from flagged nodes and edges | ✅ first version; see Results |
-| 5 | Evaluation vs. baseline and published systems (precision, recall, false alarms) | ⏳ |
-| 6 | API + web dashboard showing the attack graph; Docker; CI | ⏳ |
+| 3 | Graph neural network anomaly detector | ✅ AP 0.052 mean of 3 seeds (10× baseline); see Results |
+| 4 | Attack-story reconstruction from flagged nodes and edges | ✅ top 3 incidents are all attack; see Results |
+| 5 | Deeper evaluation (other DARPA hosts, published systems, false alarms per day) | ⏳ future work |
+| 6 | Dashboard showing the attack graph; Docker; CI | ✅ offline HTML dashboard; see below |
 
 ## Results
 
@@ -108,14 +111,21 @@ fixed before any GNN result was seen; see [`gnn.py`](src/attacktrail/gnn.py).
 | | ROC AUC | Avg. precision | recall@10 | recall@100 | recall@1,000 | first alert, attacks 1 / 2 / 3 / 4 |
 |---|---|---|---|---|---|---|
 | Rarity v1 (baseline) | 0.942 | 0.0052 | 0.2% | 1.9% | 19.0% | 1,272 / 250,489 / 1,272 / 1,272 |
-| **GNN** | **0.977** | **0.0844** | **5.4%** | **8.9%** | **50.0%** | **50 / 144 / 1 / 2** |
+| GNN, seed 0 | 0.977 | 0.0844 | 5.4% | 8.9% | 50.0% | 50 / 144 / 1 / 2 |
+| GNN, seed 1 | 0.976 | 0.0344 | 1.8% | 5.4% | 32.1% | 91 / 229 / 162 / 1 |
+| GNN, seed 2 | 0.969 | 0.0378 | 3.6% | 3.6% | 41.1% | 182 / 124 / 143 / 1 |
+| **GNN, mean of 3 seeds** | **0.974** | **0.052** | **3.6%** | **6.0%** | **41.1%** | every attack within the top 229, all seeds |
 
 ```
 attacktrail gnn data/graphs/cadets --labels labels/cadets_e3.toml   # ~3 min on a laptop CPU
 ```
 
-- **16× the baseline's average precision**, and every attack now surfaces within the
-  first 144 alerts (the baseline needed ~1,272, and ~250,000 for attack 2).
+- **Robustness check (3 training seeds, same data, same settings):** seed 0, used for the
+  analysis below, turned out to be the luckiest. Across seeds, average precision ranges
+  0.034–0.084, **7–16× the baseline (10× on average)**, and ROC AUC is stable
+  (0.969–0.977). The result that holds on every seed: **all 4 attacks surface within the
+  first 229 alerts** (the baseline needed ~1,272, and ~250,000 for attack 2), and the top
+  alert of seeds 1 and 2 is attack 4's implant.
 - **The top 3 alerts are all attack:** the dropped file `/tmp/test`, the implant
   `pEja72mA`, and the `sshd` process it tried to inject into. 12 attack nodes are in the
   top 200, including `vUgefal`, `/tmp/XIM` and the exploited `nginx`.
@@ -126,7 +136,9 @@ attacktrail gnn data/graphs/cadets --labels labels/cadets_e3.toml   # ~3 min on 
 - **Still not solved:** precision at the very top is modest (about 1 in 17 of the top 200
   is an attack node), and the median attack node is still deep in the list, because
   benign oddities such as `links` browser sessions and periodic maintenance scripts also
-  surprise the model. Single run, seed 0.
+  surprise the model. The analysis in this list (and the attack stories below) is from
+  seed 0. Which alerts reach the very top also varies by seed, so the exact ranks above
+  are one run's, not a guarantee.
 
 ### Attack stories: from alerts to a timeline
 
@@ -182,6 +194,23 @@ combinations are reported, not just the best one:
 - Either way, 17 of the 56 attack nodes end up inside incidents. **Attack 2** appears only
   as context lines, never with its own story.
 
+## Dashboard
+
+```
+attacktrail dashboard runs/gnn        # writes runs/gnn/dashboard.html
+```
+
+One self-contained HTML file that opens offline in any browser. There is **no server**, it
+loads nothing from the internet, and its Content-Security-Policy blocks any outside
+requests. It shows the headline numbers, every incident as an interactive graph (hover for
+names and surprise scores) with its timeline, the top alerts, training curves and
+per-attack ranks. An **answer key** toggle overlays DARPA's ground truth for judging.
+`dashboard.html#incident=2&key=1` opens a given incident directly.
+
+Audit logs are attacker-controlled (a file can be named anything, including HTML), so the
+page only ever inserts log text as plain text, never as markup. A test checks that a
+malicious file name can't break out of the page.
+
 ## Quick start
 
 ```bash
@@ -196,9 +225,25 @@ pip install -e ".[data]"
 python scripts/download_cadets.py
 attacktrail explore "data/raw/cadets/ta1-cadets-e3-official.json*" -n 1000000
 
-# Turn raw DARPA CDM JSON files into a graph
+# Turn raw DARPA CDM JSON files into a graph (~10 min, 40 GB of logs -> 89 MB)
 attacktrail ingest "data/raw/cadets/ta1-cadets-e3-official.json*" -o data/graphs/cadets
+
+# Baseline, GNN, attack stories, dashboard
+attacktrail baseline data/graphs/cadets --labels labels/cadets_e3.toml
+attacktrail gnn      data/graphs/cadets --labels labels/cadets_e3.toml
+attacktrail story    data/graphs/cadets --labels labels/cadets_e3.toml
+attacktrail dashboard runs/gnn
 ```
+
+Or with Docker (CPU only; the container opens no network ports):
+
+```bash
+docker build -t attacktrail .
+docker run --rm -v "$PWD/data:/data" -v "$PWD/runs:/app/runs" attacktrail \
+    gnn /data/graphs/cadets --labels labels/cadets_e3.toml
+```
+
+Every push runs lint and the test suite on GitHub Actions ([ci.yml](.github/workflows/ci.yml)).
 
 ## Project layout
 
@@ -213,9 +258,11 @@ src/attacktrail/
   features.py hashed token features per node (name, folders, IP range, ports)
   gnn.py      GraphSAGE edge-type predictor: training on clean days, surprise scoring
   story.py    groups alerts into incidents and writes readable timelines
-labels/       attacker IPs, files and time windows per attack
+  dashboard.py  self-contained offline HTML dashboard
   cli.py      `attacktrail` command
+labels/       attacker IPs, files and time windows per attack
 scripts/      data download
+docs/         dashboard screenshot
 tests/        unit tests with a tiny hand-made attack log
 data/         raw and processed data (git-ignored)
 ```

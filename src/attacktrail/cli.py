@@ -176,8 +176,12 @@ def cmd_story(args: argparse.Namespace) -> int:
     report = story.render(incidents, timelines, nodes)
     (run / f"{args.name}.md").write_text(report, encoding="utf-8")
 
-    j = story.judge(incidents, label_nodes(nodes, edges, load_attacks(args.labels)))
+    malicious = label_nodes(nodes, edges, load_attacks(args.labels))
+    j = story.judge(incidents, malicious)
     j.to_csv(run / f"{args.name}_judged.csv", index=False)
+    data = story.to_json(incidents, timelines, nodes, events,
+                         attack_of=dict(zip(malicious["idx"], malicious["attack"])))
+    (run / f"{args.name}.json").write_text(json.dumps(data), encoding="utf-8")
     print(f"{len(multi)} incidents + {len(incidents) - len(multi)} single-node alerts "
           f"from the top {args.seeds} alerts")
     print("\nincidents vs ground truth (evaluation only):")
@@ -185,6 +189,16 @@ def cmd_story(args: argparse.Namespace) -> int:
     single_hits = j[(j["nodes"] == 1) & (j["attack_nodes"] > 0)]
     print(f"\nsingle-node alerts that are attack nodes: {len(single_hits)}")
     print(f"\nwrote {run / (args.name + '.md')} ({time.time() - t0:.0f}s)")
+    return 0
+
+
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    from .dashboard import build_html
+
+    run = Path(args.run)
+    out = Path(args.out) if args.out else run / "dashboard.html"
+    out.write_text(build_html(run, args.name), encoding="utf-8")
+    print(f"wrote {out} - open it in any browser (no server, works offline)")
     return 0
 
 
@@ -245,6 +259,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="rank incidents by their strongest alert (max) or total (sum)")
     p.add_argument("--name", default="stories", help="output file name prefix")
     p.set_defaults(func=cmd_story)
+
+    p = sub.add_parser("dashboard", help="write a self-contained HTML dashboard for a run")
+    p.add_argument("run", nargs="?", default="runs/gnn", help="run folder from `gnn` + `story`")
+    p.add_argument("--name", default="stories", help="which story files to show")
+    p.add_argument("-o", "--out", help="output file (default: <run>/dashboard.html)")
+    p.set_defaults(func=cmd_dashboard)
 
     args = parser.parse_args(argv)
     return args.func(args)
