@@ -55,7 +55,7 @@ scoring possible.
 |---|---|---|
 | 1 | Stream DARPA CDM logs into a compact provenance graph | ✅ full CADETS graph built |
 | 1b | Ground-truth labels from DARPA's report | ✅ 56 attack nodes, checked against the data |
-| 2 | Simple statistical baseline (the number to beat) | 🔨 rarity scorer + tests, not yet run on real data |
+| 2 | Simple statistical baseline (the number to beat) | ✅ AP 0.0052 (v1); see Results |
 | 3 | Graph neural network anomaly detector | ⏳ |
 | 4 | Attack-story reconstruction from flagged nodes and edges | ⏳ |
 | 5 | Evaluation vs. baseline and published systems (precision, recall, false alarms) | ⏳ |
@@ -63,7 +63,40 @@ scoring possible.
 
 ## Results
 
-*To be filled in from real runs.*
+**Setup.** Detectors learn "normal" only from 2–5 April (9.6M edges, before any attack),
+then rank all **2,000,041 nodes** active from 6 April on, **56 of them attack nodes**.
+Ties are scored at their *expected* rank, never the lucky one. A random ranking would get
+average precision ≈ 0.00003.
+
+### Baseline: rarity scoring (no ML)
+
+| | ROC AUC | Avg. precision | recall@100 | recall@1,000 | recall@10,000 | first alert, attacks 1 / 2 / 3 / 4 |
+|---|---|---|---|---|---|---|
+| **Rarity v1** (the bar to beat) | 0.942 | **0.0052** | 1.9% | 19.0% | 48.2% | 1,272 / 250,489 / 1,272 / 1,272 |
+| Rarity v2 | 0.954 | 0.0004 | 0.0% | 0.0% | 0.0% | 87,223 / 87,223 / 87,187 / 80,819 |
+
+```
+attacktrail baseline data/graphs/cadets --labels labels/cadets_e3.toml --version 1
+```
+
+What this shows:
+
+- **AUC alone flatters.** Both versions score ≈0.95 AUC, yet neither puts a single attack
+  node in the top 100. With 0.003% positives, average precision and "how many alerts
+  before the first hit" are the numbers that matter.
+- **"Never seen before" is a useful first filter, not a detector.** In v1, 2,542 nodes tie
+  at the maximum score (never-seen action by a never-seen program): 0.13% of nodes, but
+  holding 27 of the 56 attack nodes. Inside that tie, attackers can't be told apart
+  from harmless novelty (mostly man pages and libraries read for the first time).
+- **Attack 2 is nearly invisible to v1:** it is almost all *nginx doing something new*, and
+  v1's per-process scale caps that below the newcomer ceiling.
+- **v2 fixes that scale, and gets worse.** It puts all processes on one scale, but then
+  busy scanners like `find` and `lsof`, which touch new files all day, dominate the top.
+  v2 came from looking at v1's test results, so both are reported, and the GNN is compared
+  against the stronger **v1**. No more baseline tuning on the test period.
+
+The takeaway for the GNN: rarity of a single action isn't enough. The model needs
+**context** (who did it, what came before, what it connects to).
 
 ## Quick start
 
@@ -92,6 +125,7 @@ src/attacktrail/
   explore.py  quick summary of raw logs: record kinds, event types, busiest processes
   baseline.py rarity baseline: flags behaviour a process has rarely or never shown
   labels.py   marks attack nodes from DARPA's indicators (for scoring only)
+  evaluate.py AUC, average precision, recall@K, per-attack first-alert rank (tie-aware)
 labels/       attacker IPs, files and time windows per attack
   cli.py      `attacktrail` command
 scripts/      data download
