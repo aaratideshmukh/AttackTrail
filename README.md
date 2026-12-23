@@ -223,7 +223,7 @@ malicious file name can't break out of the page.
 ```bash
 python -m venv .venv
 .venv\Scripts\activate          # Windows  (Linux/macOS: source .venv/bin/activate)
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu   # 2.16 breaks torch-geometric 2.8
 pip install -e ".[gnn,dev]"
 pytest
 

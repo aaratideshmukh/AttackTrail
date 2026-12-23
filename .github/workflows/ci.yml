@@ -18,9 +18,11 @@ jobs:
           python-version: "3.11"
           cache: pip
       - name: Install (CPU-only PyTorch)
+        # PyTorch 2.16 removed torch.jit.script, which torch-geometric 2.8 still calls on
+        # import. Drop the "<2.16" cap once torch-geometric 2.9 is out.
         run: |
           python -m pip install --upgrade pip
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[gnn,dev]"
       - name: Lint
         run: ruff check src tests scripts

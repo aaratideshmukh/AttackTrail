@@ -10,7 +10,9 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 
-RUN pip install torch --index-url https://download.pytorch.org/whl/cpu
+# Below 2.16: PyTorch 2.16 removed torch.jit.script, which torch-geometric 2.8 still
+# calls on import (see pyproject.toml).
+RUN pip install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
 
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
